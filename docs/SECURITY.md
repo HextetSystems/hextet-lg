@@ -26,4 +26,4 @@ Application security properties and trust boundaries are described in the [archi
 
 ### Optional DNS enrichment
 
-ASN descriptions query Team Cymru DNS, and PTR enrichment uses DNS reverse lookups. Enabling either feature discloses eligible visible ASNs or next-hop addresses to the configured resolver and the relevant DNS operators. Lookups are asynchronous and bounded. Status endpoints read cached results only and do not initiate lookups. Both enrichment features are optional and disabled by default.
+ASN descriptions query the Cymru-compatible DNS zone configured by `asn_enrichment.zone` (default `asn.cymru.com`); PTR enrichment uses DNS reverse lookups. The zone accepts an optional trailing dot. Custom zones do not fall back to Team Cymru. Persisted ASN cache entries are scoped to the zone; changing zones discards the previous zone's entries. Enabling either feature discloses eligible visible ASNs or next-hop addresses to the configured resolver and the relevant DNS operators. Lookups are asynchronous and bounded. Status endpoints read cached results only and do not initiate lookups. Both enrichment features are optional and disabled by default.

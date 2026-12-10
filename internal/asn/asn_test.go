@@ -51,6 +51,107 @@ func TestParseAndEligibility(t *testing.T) {
 		t.Fatal("public ASN excluded")
 	}
 }
+
+func TestUnavailableMetadata(t *testing.T) {
+	for _, record := range []string{"13335 | NA | NA | NA | NA", "13335 |  |  |  | "} {
+		e, err := Parse(13335, []string{record})
+		if err != nil || e.Country != "" || e.Registry != "" || e.Allocated != "" || e.Description != "" {
+			t.Fatalf("%q: %+v, %v", record, e, err)
+		}
+	}
+	if _, err := Parse(13335, []string{"13335 | US | arin | invalid | name"}); err == nil {
+		t.Fatal("invalid date accepted")
+	}
+}
+
+func TestZoneLookupAndCacheIsolation(t *testing.T) {
+	c := cfg()
+	c.Zone = "Example.NET."
+	c.Persist = true
+	c.Path = filepath.Join(t.TempDir(), "cache.json")
+	names := make(chan string, 2)
+	s := New(c, resolverFunc(func(_ context.Context, name string) ([]string, error) {
+		names <- name
+		if strings.HasPrefix(name, "AS15169.") {
+			return nil, &net.DNSError{IsNotFound: true}
+		}
+		return []string{"13335 | NA | NA | NA | NA"}, nil
+	}))
+	s.Schedule(13335)
+	s.Schedule(15169)
+	wait(t, func() bool { _, a := s.Get(13335); _, b := s.Get(15169); return a && b })
+	s.Close()
+	for i := 0; i < 2; i++ {
+		if name := <-names; name != "AS13335.example.net" && name != "AS15169.example.net" {
+			t.Fatalf("unexpected lookup %q", name)
+		}
+	}
+	c.Zone = "example.net"
+	s = New(c, nil)
+	if e, ok := s.Get(13335); !ok || e.Description != "" {
+		t.Fatal("empty metadata not restored")
+	}
+	if e, ok := s.Get(15169); !ok || !e.Negative {
+		t.Fatal("negative entry not restored")
+	}
+	s.Close()
+	c.Zone = "other.example"
+	s = New(c, nil)
+	if _, ok := s.Get(13335); ok {
+		t.Fatal("other zone's positive entry loaded")
+	}
+	if _, ok := s.Get(15169); ok {
+		t.Fatal("other zone's negative entry loaded")
+	}
+	s.Close()
+}
+
+func TestLegacyCacheOnlyForDefaultZone(t *testing.T) {
+	c := cfg()
+	c.Persist = true
+	c.Path = filepath.Join(t.TempDir(), "cache.json")
+	now := time.Now()
+	data, _ := json.Marshal([]Entry{{ASN: 13335, Description: "legacy", LookedUp: now, Expires: now.Add(time.Hour)}})
+	if err := os.WriteFile(c.Path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.Zone = "custom.example"
+	s := New(c, nil)
+	if _, ok := s.Get(13335); ok {
+		t.Fatal("legacy cache loaded for custom zone")
+	}
+	s.Close()
+	c.Zone = DefaultZone
+	s = New(c, nil)
+	defer s.Close()
+	if _, ok := s.Get(13335); !ok {
+		t.Fatal("legacy default cache not loaded")
+	}
+}
+
+func TestCustomZoneFailureDoesNotFallBack(t *testing.T) {
+	c := cfg()
+	c.Zone = "custom.example"
+	names := make(chan string, 2)
+	s := New(c, resolverFunc(func(_ context.Context, name string) ([]string, error) {
+		names <- name
+		return nil, &net.DNSError{IsTimeout: true}
+	}))
+	defer s.Close()
+	s.Schedule(13335)
+	wait(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.pending[13335] })
+	if name := <-names; name != "AS13335.custom.example" {
+		t.Fatalf("unexpected lookup %q", name)
+	}
+	select {
+	case name := <-names:
+		t.Fatalf("unexpected fallback lookup %q", name)
+	default:
+	}
+	if _, ok := s.Get(13335); ok {
+		t.Fatal("transient failure cached")
+	}
+}
 func TestCacheDedupAndFailures(t *testing.T) {
 	var calls atomic.Int32
 	release := make(chan struct{})

@@ -25,7 +25,30 @@ type Config struct {
 	MaxConcurrent, MaxEntries         int
 	Persist                           bool
 	Path                              string
+	Zone                              string
 }
+
+const DefaultZone = "asn.cymru.com"
+
+// ValidZone checks that the zone and the longest ASN label fit in a DNS name.
+func ValidZone(zone string) bool {
+	zone = strings.TrimSuffix(zone, ".")
+	if len(zone) == 0 || len(zone) > 240 {
+		return false
+	}
+	for _, label := range strings.Split(zone, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type Entry struct {
 	ASN         uint32    `json:"asn"`
 	Description string    `json:"description,omitempty"`
@@ -54,11 +77,19 @@ func Parse(n uint32, records []string) (Entry, error) {
 			return Entry{}, errors.New("mismatched TXT record")
 		}
 		country, registry, date, description := strings.TrimSpace(p[1]), strings.TrimSpace(p[2]), strings.TrimSpace(p[3]), strings.TrimSpace(p[4])
-		if len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z' || registry == "" || len(registry) > 32 || description == "" || len(description) > 1024 {
+		fields := []*string{&country, &registry, &date, &description}
+		for _, field := range fields {
+			if strings.EqualFold(*field, "NA") {
+				*field = ""
+			}
+		}
+		if (country != "" && (len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z')) || len(registry) > 32 || len(description) > 1024 {
 			return Entry{}, errors.New("invalid TXT fields")
 		}
-		if _, err = time.Parse("2006-01-02", date); err != nil {
-			return Entry{}, errors.New("invalid allocation date")
+		if date != "" {
+			if _, err = time.Parse("2006-01-02", date); err != nil {
+				return Entry{}, errors.New("invalid allocation date")
+			}
 		}
 		e := Entry{ASN: n, Country: country, Registry: registry, Allocated: date, Description: description}
 		if found != nil {
@@ -108,6 +139,10 @@ type Service struct {
 }
 
 func New(c Config, r Resolver) *Service {
+	if c.Zone == "" {
+		c.Zone = DefaultZone
+	}
+	c.Zone = strings.ToLower(strings.TrimSuffix(c.Zone, "."))
 	if r == nil {
 		r = net.DefaultResolver
 	}
@@ -178,7 +213,7 @@ func (s *Service) worker() {
 }
 func (s *Service) lookup(n uint32) {
 	ctx, cancel := context.WithTimeout(s.ctx, s.cfg.Timeout)
-	records, err := s.resolver.LookupTXT(ctx, fmt.Sprintf("AS%d.asn.cymru.com", n))
+	records, err := s.resolver.LookupTXT(ctx, fmt.Sprintf("AS%d.%s", n, s.cfg.Zone))
 	cancel()
 	var e Entry
 	cache := false
@@ -246,10 +281,19 @@ func (s *Service) load() {
 	if err != nil || len(data) > 16<<20 {
 		return
 	}
-	var entries []Entry
-	if json.Unmarshal(data, &entries) != nil {
+	var saved struct {
+		Zone    string  `json:"zone"`
+		Entries []Entry `json:"entries"`
+	}
+	if json.Unmarshal(data, &saved) != nil {
+		// Older cache files contain only Team Cymru entries.
+		if s.cfg.Zone != DefaultZone || json.Unmarshal(data, &saved.Entries) != nil {
+			return
+		}
+	} else if strings.ToLower(strings.TrimSuffix(saved.Zone, ".")) != s.cfg.Zone {
 		return
 	}
+	entries := saved.Entries
 	now := time.Now()
 	sort.Slice(entries, func(i, j int) bool { return entries[i].LookedUp.Before(entries[j].LookedUp) })
 	for _, e := range entries {
@@ -257,7 +301,7 @@ func (s *Service) load() {
 		if e.Negative {
 			ttl = s.cfg.NegativeTTL
 		}
-		if Eligible(e.ASN) && e.Expires.After(now) && !e.LookedUp.IsZero() && !e.LookedUp.After(now) && e.Expires.After(e.LookedUp) && e.Expires.Sub(e.LookedUp) <= ttl && len(e.Description) <= 1024 && len(e.Country) <= 2 && len(e.Registry) <= 32 && len(e.Allocated) <= 10 && (e.Negative || e.Description != "") {
+		if Eligible(e.ASN) && e.Expires.After(now) && !e.LookedUp.IsZero() && !e.LookedUp.After(now) && e.Expires.After(e.LookedUp) && e.Expires.Sub(e.LookedUp) <= ttl && len(e.Description) <= 1024 && len(e.Country) <= 2 && len(e.Registry) <= 32 && len(e.Allocated) <= 10 {
 			s.put(e)
 		}
 	}
@@ -275,7 +319,10 @@ func (s *Service) flush() error {
 	s.dirty = false
 	s.mu.Unlock()
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ASN < entries[j].ASN })
-	data, err := json.Marshal(entries)
+	data, err := json.Marshal(struct {
+		Zone    string  `json:"zone"`
+		Entries []Entry `json:"entries"`
+	}{s.cfg.Zone, entries})
 	if err != nil {
 		return err
 	}

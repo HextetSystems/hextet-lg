@@ -197,6 +197,24 @@ func TestASNEnrichmentDefaultsAndValidation(t *testing.T) {
 	}
 }
 
+func TestASNZoneConfiguration(t *testing.T) {
+	for _, zone := range []string{"example.net", "Example.NET.", "x"} {
+		c, err := Decode(strings.NewReader(validConfig + "asn_enrichment:\n  zone: " + zone + "\n"))
+		if err != nil || c.ASNEnrichment.Zone != zone {
+			t.Fatalf("zone %q: %v", zone, err)
+		}
+	}
+	for _, zone := range []string{"''", ".", "bad..example", "-bad.example", "bad_.example", " example.com", strings.Repeat("a", 64) + ".com", strings.Repeat("a.", 121) + "com"} {
+		if _, err := Decode(strings.NewReader(validConfig + "asn_enrichment:\n  zone: '" + strings.Trim(zone, "'") + "'\n")); err == nil {
+			t.Errorf("accepted zone %q", zone)
+		}
+	}
+	c, err := Decode(strings.NewReader(validConfig))
+	if err != nil || c.ASNEnrichment.Zone != "asn.cymru.com" {
+		t.Fatalf("default zone: %+v, %v", c.ASNEnrichment, err)
+	}
+}
+
 func TestThemeSectionIsOptionalAndPartial(t *testing.T) {
 	c, err := Decode(strings.NewReader(validConfig))
 	if err != nil {

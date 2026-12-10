@@ -320,6 +320,7 @@ func TestASNOnlyVisiblePageSchedules(t *testing.T) {
 	defer closeAll()
 	cfg.ASNEnrichment = config.ASNDefaults()
 	cfg.ASNEnrichment.Enabled = true
+	cfg.ASNEnrichment.Zone = "metadata.example."
 	cfg.ASNEnrichment.MaxConcurrent = 1
 	h, err := NewHandler(cfg, WithASNResolver(mockASNResolver{release, calls}))
 	if err != nil {
@@ -332,7 +333,7 @@ func TestASNOnlyVisiblePageSchedules(t *testing.T) {
 	}
 	select {
 	case name := <-calls:
-		if name != "AS13335.asn.cymru.com" {
+		if name != "AS13335.metadata.example" {
 			t.Fatal(name)
 		}
 	case <-time.After(time.Second):

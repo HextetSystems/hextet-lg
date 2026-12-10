@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/HextetSystems/hextet-lg/internal/asn"
 	"github.com/HextetSystems/hextet-lg/internal/site"
 	"github.com/HextetSystems/hextet-lg/internal/theme"
 	"github.com/HextetSystems/hextet-lg/internal/visibility"
@@ -141,6 +142,7 @@ type ASNCache struct {
 type ASNEnrichment struct {
 	Enabled           bool          `yaml:"enabled"`
 	Provider          string        `yaml:"provider"`
+	Zone              string        `yaml:"zone"`
 	Timeout           time.Duration `yaml:"timeout"`
 	MaxConcurrent     int           `yaml:"max_concurrent"`
 	MaxLookupsPerPage int           `yaml:"max_lookups_per_page"`
@@ -148,7 +150,7 @@ type ASNEnrichment struct {
 }
 
 func ASNDefaults() ASNEnrichment {
-	return ASNEnrichment{Provider: "team_cymru", Timeout: 2 * time.Second, MaxConcurrent: 4, MaxLookupsPerPage: 64, Cache: ASNCache{PositiveTTL: 168 * time.Hour, NegativeTTL: 24 * time.Hour, MaxEntries: 10000, Path: "/var/lib/hextet-lg/asn-cache.json"}}
+	return ASNEnrichment{Provider: "team_cymru", Zone: asn.DefaultZone, Timeout: 2 * time.Second, MaxConcurrent: 4, MaxLookupsPerPage: 64, Cache: ASNCache{PositiveTTL: 168 * time.Hour, NegativeTTL: 24 * time.Hour, MaxEntries: 10000, Path: "/var/lib/hextet-lg/asn-cache.json"}}
 }
 
 type PTRCache struct {
@@ -402,7 +404,7 @@ func (c *Config) Validate() error {
 		return errors.New("invalid ptr_enrichment settings")
 	}
 	a := c.ASNEnrichment
-	if a.Provider != "team_cymru" || a.Timeout <= 0 || a.Timeout > time.Minute || a.MaxConcurrent < 1 || a.MaxConcurrent > 64 || a.MaxLookupsPerPage < 1 || a.MaxLookupsPerPage > 256 || a.Cache.PositiveTTL <= 0 || a.Cache.NegativeTTL <= 0 || a.Cache.MaxEntries < 1 || a.Cache.MaxEntries > 10000 || (a.Cache.Persist && (!filepath.IsAbs(a.Cache.Path) || filepath.Clean(a.Cache.Path) != a.Cache.Path)) {
+	if a.Provider != "team_cymru" || !asn.ValidZone(a.Zone) || a.Timeout <= 0 || a.Timeout > time.Minute || a.MaxConcurrent < 1 || a.MaxConcurrent > 64 || a.MaxLookupsPerPage < 1 || a.MaxLookupsPerPage > 256 || a.Cache.PositiveTTL <= 0 || a.Cache.NegativeTTL <= 0 || a.Cache.MaxEntries < 1 || a.Cache.MaxEntries > 10000 || (a.Cache.Persist && (!filepath.IsAbs(a.Cache.Path) || filepath.Clean(a.Cache.Path) != a.Cache.Path)) {
 		return errors.New("invalid asn_enrichment settings")
 	}
 	if err := c.CompileVisibility(); err != nil {

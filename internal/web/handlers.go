@@ -184,7 +184,7 @@ func NewHandler(cfg config.Config, opts ...Option) (*Handler, error) {
 	}
 	if cfg.ASNEnrichment.Enabled {
 		a := cfg.ASNEnrichment
-		h.asn = asn.New(asn.Config{Timeout: a.Timeout, PositiveTTL: a.Cache.PositiveTTL, NegativeTTL: a.Cache.NegativeTTL, MaxConcurrent: a.MaxConcurrent, MaxEntries: a.Cache.MaxEntries, Persist: a.Cache.Persist, Path: a.Cache.Path}, h.asnResolver)
+		h.asn = asn.New(asn.Config{Zone: a.Zone, Timeout: a.Timeout, PositiveTTL: a.Cache.PositiveTTL, NegativeTTL: a.Cache.NegativeTTL, MaxConcurrent: a.MaxConcurrent, MaxEntries: a.Cache.MaxEntries, Persist: a.Cache.Persist, Path: a.Cache.Path}, h.asnResolver)
 	}
 	if cfg.PTREnrichment.Enabled {
 		p := cfg.PTREnrichment

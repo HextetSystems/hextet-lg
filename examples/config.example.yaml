@@ -261,10 +261,12 @@ community_definitions:
   enabled: false
   directory: /etc/hextet-lg/communities
 
-# Optional descriptive ASN names from Team Cymru DNS; off by default.
+# Optional descriptive ASN names from a Cymru-compatible DNS service; off by default.
 asn_enrichment:
   enabled: false
   provider: team_cymru
+  # DNS zone for AS<number> TXT lookups. A trailing dot is optional.
+  zone: asn.cymru.com
   timeout: 2s
   max_concurrent: 4
   max_lookups_per_page: 64
