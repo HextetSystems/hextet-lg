@@ -45,7 +45,7 @@ The Explorer can filter definitions by text and source. Exact definitions link t
 
 ## Docker
 
-Mount the directory read-only and make the files readable by UID 10001:
+Mount the directory read-only and make the files readable by UID 65532:
 
 ```yaml
 services:

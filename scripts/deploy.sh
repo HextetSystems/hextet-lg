@@ -120,7 +120,9 @@ verify() {
   wait_healthy "$cid" "$timeout" || return 1
   log "  health:    healthy"
 
-  if docker exec "$cid" wget -q -O /dev/null "http://127.0.0.1:$CONTAINER_PORT/readyz" 2>/dev/null; then
+  # v1.4.0+ images have no shell or wget; earlier images have no subcommand.
+  if docker exec "$cid" /hextet-lg healthcheck --ready 2>/dev/null ||
+    docker exec "$cid" wget -q -O /dev/null "http://127.0.0.1:$CONTAINER_PORT/readyz" 2>/dev/null; then
     log "  readiness: /readyz OK"
   else
     log "  readiness: /readyz FAILED"; return 1

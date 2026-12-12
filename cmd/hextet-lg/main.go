@@ -27,6 +27,9 @@ func main() {
 		case "version", "-version", "--version":
 			fmt.Print(version.Get().String())
 			return
+		case "healthcheck":
+			exitHealthcheck(os.Args[2:])
+			return
 		}
 	}
 	configPath := flag.String("config", "/etc/hextet-lg/config.yaml", "path to YAML configuration")

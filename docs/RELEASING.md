@@ -51,7 +51,7 @@ The build date is an input, so builds with different dates are not expected to b
 
 ## Container image
 
-One `Dockerfile` defines the runtime image (Alpine, UID/GID 10001, no capabilities needed, read-only root filesystem compatible, `HEALTHCHECK`, port 8080, `--config /etc/hextet-lg/config.yaml`). It has two ways of obtaining the binary, selected by `BINARY_SOURCE`:
+One `Dockerfile` defines the runtime image (`scratch` with the public CA bundle, UID/GID 65532, no capabilities needed, read-only root filesystem compatible, native `HEALTHCHECK`, port 8080, `--config /etc/hextet-lg/config.yaml`). It has two ways of obtaining the binary, selected by `BINARY_SOURCE`:
 
 * `compiled` (default): built from source, cross-compiled on the build host (no QEMU), used by Compose, `make docker` and CI.
 * `prebuilt`: copies the binary GoReleaser already built, so the published image contains the **same executable** that is in the release archive. Only `.goreleaser.yaml` selects it.
@@ -72,7 +72,7 @@ Labels: `org.opencontainers.image.{title,description,source,url,documentation,li
 **`.github/workflows/ci.yaml`** runs on pull requests and pushes to `main`. It needs no secrets and no access to OpenBGPD, Prometheus, Cloudflare or any private network. Jobs:
 
 * *Go checks*: run on pull requests and pushes to `main`. They include formatting, `go mod verify`, `go vet`, `go build`, `go test ./...`, `go test -race ./...`, and the JavaScript tests, using the Go version declared in `go.mod` (latest patch). The tests use `httptest` backends; the five-minute container load exercise is **not** part of CI.
-* *Docker image and Compose*: run on pull requests and pushes to `main`. Both build linux/amd64 and linux/arm64, then smoke-test the amd64 image (version, `/healthz`, `/readyz`, `/metrics` is 404, UID 10001, read-only root, all capabilities dropped, clean stop) with the committed example configuration, and run `docker compose config -q` for the default and a digest-pinned image.
+* *Docker image and Compose*: pull requests only. The Docker job builds linux/amd64 and linux/arm64 and runs `docker compose config -q` for the default and a digest-pinned image. The *Container runtime test* job (also on `main` pushes, so the release gate includes it) runs `scripts/container-test.sh` against the amd64 image; see [Testing](TESTING.md).
 * *GoReleaser*: runs on pull requests and pushes to `main`. It runs `goreleaser check`, then `release --snapshot --clean`, verifies checksums and archive contents, and checks `hextet-lg version` from an archived binary. This validates packaging on the exact main commit before a release tag is cut.
 
 **`.github/workflows/release.yaml`** runs only for pushed tags matching `v*`:
@@ -148,7 +148,7 @@ docker pull "$HEXTET_LG_IMAGE" && docker compose config -q
 docker compose up -d --no-build --no-deps --pull never hextet-lg
 # 4. verify
 docker compose ps                                   # (healthy)
-docker exec hextet-lg wget -qO- http://127.0.0.1:8080/readyz
+docker exec hextet-lg /hextet-lg healthcheck --ready
 docker port hextet-lg                               # only 8080/tcp
 docker logs --tail 5 hextet-lg                      # JSON lines
 # 5. roll back if needed
@@ -160,7 +160,7 @@ Rollback images are never deleted automatically; remove old `hextet-lg:rollback-
 ## Operations summary
 
 * **Configuration**: runtime YAML is private and ignored by Git; `examples/config.example.yaml` is the documented example. Backend URLs come only from YAML.
-* **Health**: `/healthz` (liveness, independent of backends) and `/readyz` (503 once shutdown begins); the image and Compose both define the health check.
+* **Health**: `/healthz` (liveness, independent of backends) and `/readyz` (503 once shutdown begins); the image defines the health check (`hextet-lg healthcheck`).
 * **Metrics**: optional (`metrics.enabled`), separate listener, never published by Compose; scrape from a collector on a shared Docker network.
 * **Logging**: JSON on stderr (`logging.level`, `logging.format`), never including queries, prefixes, ASNs, headers, client addresses or backend URLs.
 * **Shutdown**: SIGTERM, `server.shutdown_grace` (40 s) below the 45 s `stop_grace_period`.

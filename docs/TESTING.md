@@ -18,6 +18,18 @@ node --test internal/web/testdata/*.test.js
 
 Tests are organized by package and feature. HTTP tests use local mock backends; fixtures that represent backend responses are sanitized to documentation addresses, private ASNs, and placeholder descriptions. Do not commit real backend responses or production data.
 
+## Container runtime test
+
+`scripts/container-test.sh IMAGE` runs in CI on pull requests and `main`. It needs Docker, `openssl` and the `curlimages/curl` and `python` images (`PROBE_IMAGE`, `FIXTURE_IMAGE`). With `cap_drop: ALL`, `no-new-privileges` and a read-only root it uses isolated networks and local fixtures (a TLS bgplgd stand-in signed by a throwaway CA, and a Cymru-style DNS responder) and checks:
+
+- UID/GID, `CapEff`, `CapBnd`, `NoNewPrivs` and the read-only root from `/proc`;
+- the native health check, `/healthz` and `/readyz` over IPv4 and IPv6 with the shipped default listener, loopback-only listeners, and an IPv4-only network;
+- routes from IPv4 and IPv6 HTTPS backends through a private CA (`SSL_CERT_DIR`), and a reported failure without it;
+- ASN metadata over IPv4 and IPv6 DNS, and the persisted ASN cache on a fresh volume;
+- restart, `SIGTERM` exit 0, and cleanup.
+
+It contacts no public service and does not cover rootless Docker.
+
 ## Optional browser checks
 
 The browser regression and security tests use Playwright with Chromium. Playwright is not a project dependency; install it outside the repository:

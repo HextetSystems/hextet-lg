@@ -24,6 +24,37 @@ Keep runtime YAML, branding assets, and community definitions readable only by t
 
 Application security properties and trust boundaries are described in the [architecture guide](ARCHITECTURE.md). They do not secure a deployment by themselves. Proxy configuration, TLS certificates, firewall policy, container runtime, host patching, dependency and image vulnerability status, and the reachability of backend and metrics interfaces remain deployment responsibilities. Test those controls in the actual environment.
 
+### Container runtime
+
+Hextet LG runs no external programs and opens no raw sockets: it makes HTTP(S) requests to the configured `bgplgd` backends and, if enabled, DNS lookups. It needs no Linux capabilities. The image is `scratch` (the static binary and the public CA bundle only), runs as UID/GID `65532:65532`, and has no shell. Both Compose files add these runtime controls, which are not image defaults; keep them in other deployments:
+
+```yaml
+read_only: true
+cap_drop: [ALL]
+security_opt: ["no-new-privileges:true"]
+```
+
+The root filesystem needs no writable path or `/tmp`. Mounted configuration, community definitions, branding and CA files must be readable, and need not be writable, by UID 65532: keep them owned by root or the operator with group 65532 and mode `0640` (`0750` for directories), or grant UID 65532 read access with an ACL (`setfacl -R -m u:65532:rX DIR`), rather than making them world-readable. If `asn_enrichment.cache.persist` is enabled, mount a volume at `/var/lib/hextet-lg` (a new named volume gets the right owner; a bind mount must be owned by 65532).
+
+The image health check is `hextet-lg healthcheck` (`--ready` for `/readyz`); run it with `docker exec hextet-lg /hextet-lg healthcheck`. It reads the listen address from `/etc/hextet-lg/config.yaml`; if the server runs with another `--config`, pass the same `--config` to the health check (a Compose `healthcheck` override).
+
+`server.listen: "[::]:8080"` accepts IPv4 and IPv6, as does `0.0.0.0:8080`. A specific address binds one family. Docker must have IPv6 enabled for IPv6 clients to reach the container.
+
+Rootless Docker has **not been tested**; all checks used a rootful daemon. The application needs no capability or privileged port a rootless daemon withholds, but treat support as unverified. Container UID 65532 maps to a subordinate host UID there (the start of the daemon user's `/etc/subuid` range plus 65531), so set group or ACL access for that host UID, or set ownership from inside a container (`docker run --rm -v DIR:/d --entrypoint chown alpine -R 65532 /d`), which applies the daemon's mapping.
+
+### Outbound TLS and CA trust
+
+HTTPS backends are verified against the image's public CA bundle with Go's standard `crypto/x509`; hostname verification cannot be disabled. To also trust a private CA, mount a directory of PEM files read-only and set `SSL_CERT_DIR` (the public bundle stays in effect; `SSL_CERT_FILE` also works). The image embeds no private CA and needs no rebuild:
+
+```yaml
+environment:
+  SSL_CERT_DIR: /etc/hextet-lg/ca
+volumes:
+  - ./ca:/etc/hextet-lg/ca:ro
+```
+
+Only the application makes TLS connections. DNS enrichment uses plain DNS through the container's resolver.
+
 ### Optional DNS enrichment
 
 ASN descriptions query the Cymru-compatible DNS zone configured by `asn_enrichment.zone` (default `asn.cymru.com`); PTR enrichment uses DNS reverse lookups. The zone accepts an optional trailing dot. Custom zones do not fall back to Team Cymru. Persisted ASN cache entries are scoped to the zone; changing zones discards the previous zone's entries. Enabling either feature discloses eligible visible ASNs or next-hop addresses to the configured resolver and the relevant DNS operators. Lookups are asynchronous and bounded. Status endpoints read cached results only and do not initiate lookups. Both enrichment features are optional and disabled by default.

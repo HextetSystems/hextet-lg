@@ -36,7 +36,11 @@ COPY ${TARGETPLATFORM}/hextet-lg /out/hextet-lg
 
 FROM ${BINARY_SOURCE} AS binary
 
-FROM alpine:3.25
+# Public CA bundle only; nothing else from Alpine reaches the image. Copying a
+# file needs no RUN step, so no emulation is needed for the non-native platform.
+FROM alpine:3.25 AS certs
+
+FROM scratch
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG CREATED=unknown
@@ -49,11 +53,16 @@ LABEL org.opencontainers.image.title="hextet-lg" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}"
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=binary --chmod=0555 /out/hextet-lg /hextet-lg
-# A numeric, non-root identity needs no passwd entry (and no RUN step, which
-# would require emulation to build the non-native architecture).
-USER 10001:10001
+# A numeric, non-root identity needs no passwd entry. Extra CAs are added with
+# SSL_CERT_DIR (docs/SECURITY.md).
+USER 65532:65532
+# BuildKit creates a WORKDIR owned by the current USER: this gives a volume
+# mounted at /var/lib/hextet-lg (optional ASN cache) the right owner.
+WORKDIR /var/lib/hextet-lg
+WORKDIR /
 EXPOSE 8080
 ENTRYPOINT ["/hextet-lg"]
 CMD ["--config", "/etc/hextet-lg/config.yaml"]
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD ["/hextet-lg", "healthcheck"]

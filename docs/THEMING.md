@@ -87,7 +87,7 @@ Raster images may be up to 4096 pixels on each side. SVGs must be self-contained
 
 The logo is shown beside the site name in the header. If no favicon is configured, Hextet LG uses a generic icon colored with the theme accent. The logo is served at `/branding/logo`; the favicon is served at `/branding/favicon` and `/favicon.ico`.
 
-In Docker, mount the branding directory read-only and point `site.branding.directory` to the mount. Files must be readable by UID 10001:
+In Docker, mount the branding directory read-only and point `site.branding.directory` to the mount. Files must be readable by UID 65532:
 
 ```yaml
 services:

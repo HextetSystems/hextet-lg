@@ -10,7 +10,10 @@
 # below is optional: omitted settings fall back to the defaults shown here, so
 # configurations written for earlier versions keep working.
 server:
-  listen: "0.0.0.0:8080"
+  # "[::]:8080" listens on IPv4 and IPv6. Go also serves "0.0.0.0:8080" on both
+  # families where available, so it is not an IPv4-only setting. A specific
+  # address such as "127.0.0.1:8080" or "[2001:db8::10]:8080" binds only that.
+  listen: "[::]:8080"
   # Legacy site name. Still honoured when site.name (below) is not set, so
   # configurations written for earlier versions keep working; new
   # installations should set site.name instead. If both are set, site.name
