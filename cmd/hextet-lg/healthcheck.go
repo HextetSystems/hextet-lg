@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/HextetSystems/hextet-lg/internal/bgp"
 	"github.com/HextetSystems/hextet-lg/internal/config"
 )
 
@@ -23,6 +27,7 @@ func runHealthcheck(args []string) error {
 	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
 	configPath := fs.String("config", "/etc/hextet-lg/config.yaml", "path to YAML configuration")
 	ready := fs.Bool("ready", false, "probe /readyz instead of /healthz")
+	backends := fs.Bool("backends", false, "also report configured backend reachability as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -33,8 +38,15 @@ func runHealthcheck(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *backends {
+		return runBackendHealthcheck(cfg, *ready, os.Stdout)
+	}
+	return checkApplication(cfg, *ready)
+}
+
+func checkApplication(cfg config.Config, ready bool) error {
 	path := "/healthz"
-	if *ready {
+	if ready {
 		path = "/readyz"
 	}
 	targets, err := healthTargets(cfg.Server.Listen, path)
@@ -52,6 +64,85 @@ func runHealthcheck(args []string) error {
 		return nil
 	}
 	return errors.Join(errs...)
+}
+
+type backendHealth struct {
+	ID        string `json:"id"`
+	URL       string `json:"url"`
+	Reachable bool   `json:"reachable"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type healthReport struct {
+	ApplicationHealthy bool            `json:"application_healthy"`
+	Backends           []backendHealth `json:"backends"`
+}
+
+func runBackendHealthcheck(cfg config.Config, ready bool, w io.Writer) error {
+	appErr := checkApplication(cfg, ready)
+	report := healthReport{ApplicationHealthy: appErr == nil, Backends: checkBackends(cfg)}
+	if err := json.NewEncoder(w).Encode(report); err != nil {
+		return fmt.Errorf("write healthcheck JSON: %w", err)
+	}
+	return appErr
+}
+
+func checkBackends(cfg config.Config) []backendHealth {
+	results := make([]backendHealth, 0, len(cfg.Backends))
+	for _, b := range cfg.Backends {
+		if !b.Enabled {
+			continue
+		}
+		entry := backendHealth{ID: b.ID, URL: safeBackendURL(b.URL)}
+		client, err := bgp.NewClient(b.URL, cfg.TimeoutFor(b), cfg.LookingGlass.MaxResponseBytes)
+		if err == nil {
+			_, err = client.Overview(context.Background(), "summary")
+		}
+		if err != nil {
+			entry.Reason = backendFailureReason(err)
+		} else {
+			entry.Reachable = true
+		}
+		results = append(results, entry)
+	}
+	return results
+}
+
+func safeBackendURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
+}
+
+func backendFailureReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return "timeout"
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return "DNS failure"
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		if strings.Contains(strings.ToLower(opErr.Err.Error()), "connection refused") {
+			return "connection refused"
+		}
+		if opErr.Timeout() {
+			return "timeout"
+		}
+		return "connection failure"
+	}
+	if strings.HasPrefix(err.Error(), "backend HTTP ") {
+		return err.Error()
+	}
+	return "backend error"
 }
 
 // healthTargets returns loopback URLs to try, in order, for a listen address.

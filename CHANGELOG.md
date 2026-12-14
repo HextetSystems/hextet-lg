@@ -2,6 +2,12 @@
 
 Release dates are the dates of the tagged commits (v1.4.0: the intended release date).
 
+## v1.4.1 — 2026-12-14 (intended release date)
+
+### Added
+
+- `hextet-lg healthcheck --backends` reports enabled backend `/summary` reachability as JSON while retaining the existing application-only healthcheck exit behavior.
+
 ## v1.4.0 — 2026-12-12
 
 ### Breaking changes

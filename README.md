@@ -11,6 +11,10 @@ Hextet LG supplies a modern, read-only web interface for the `openbgpd/openbgpd`
 
 Results use a short-lived, bounded in-memory cache. Route searches offer both live links and self-contained snapshots of the currently displayed page. BGP path-map links also carry bounded snapshots; these URLs are not stored by the application.
 
+## Health checks
+
+The container's `healthcheck` command probes only the application's `/healthz`, so a backend outage does not make the container unhealthy. To report backend reachability from inside the container, run `/hextet-lg healthcheck --backends` (add `--config path` to select a configuration). It prints one JSON object with `application_healthy` and a `backends` array; each enabled backend has `id`, a credential-free `url`, and `reachable`, plus a short `reason` when unreachable. Exit status is `0` when the application is healthy regardless of backend state, and `1` when the application check fails.
+
 ## Get started
 
 - [Install and deploy](INSTALL.md) with Docker Compose or a Linux binary.
