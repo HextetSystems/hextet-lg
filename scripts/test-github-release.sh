@@ -13,6 +13,26 @@ for tool in jq sha256sum diff sort awk cut sed grep tr cp mktemp; do
   command -v "$tool" > /dev/null || { echo "Required tool not found: $tool" >&2; exit 1; }
 done
 
+# Publication credentials and the release commit are consumed by the image
+# publication step itself; job-level or sibling-step env does not reach it.
+workflow="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.gitea/workflows/release.yml"
+publish_step="$(awk '
+  /^      - name: Publish to Gitea registry and GHCR$/ { in_step=1; next }
+  in_step && /^      - name:/ { exit }
+  in_step { print }
+' "$workflow")"
+for mapping in \
+  'COMMIT: ${{ needs.release.outputs.commit }}' \
+  'GITEA_REGISTRY_USER: ${{ secrets.REGISTRY_USERNAME }}' \
+  'GITEA_REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}' \
+  'GHCR_USER: ${{ secrets.GHCR_USERNAME }}' \
+  'GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}'; do
+  grep -Fq "$mapping" <<< "$publish_step" || {
+    echo "Release workflow publication step is missing env mapping: $mapping" >&2
+    exit 1
+  }
+done
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/publish-github-release.sh"
 root="$(mktemp -d)"

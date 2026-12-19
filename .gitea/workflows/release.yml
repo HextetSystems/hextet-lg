@@ -175,8 +175,13 @@ jobs:
       - name: Publish to Gitea registry and GHCR
         env:
           TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.release.outputs.commit }}
           SERVER_URL: ${{ gitea.server_url }}
           REPOSITORY: ${{ gitea.repository }}
+          GITEA_REGISTRY_USER: ${{ secrets.REGISTRY_USERNAME }}
+          GITEA_REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_USER: ${{ secrets.GHCR_USERNAME }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
