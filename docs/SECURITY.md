@@ -26,7 +26,7 @@ Application security properties and trust boundaries are described in the [archi
 
 ### Container runtime
 
-Hextet LG runs no external programs and opens no raw sockets: it makes HTTP(S) requests to the configured `bgplgd` backends and, if enabled, DNS lookups. It needs no Linux capabilities. The image is `scratch` (the static binary and the public CA bundle only), runs as UID/GID `65532:65532`, and has no shell. Both Compose files add these runtime controls, which are not image defaults; keep them in other deployments:
+Hextet LG runs no external programs and opens no raw sockets: it makes HTTP(S) requests to the configured `bgplgd` backends and, if enabled, DNS lookups. It needs no Linux capabilities. The runtime image is Debian 13 Distroless `static:nonroot`, contains the static binary and public CA bundle, runs as UID/GID `65532:65532`, and has no shell or networking utilities. Both Compose files add these runtime controls, which are not image defaults; keep them in other deployments:
 
 ```yaml
 read_only: true

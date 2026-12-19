@@ -1,6 +1,6 @@
 # Testing
 
-The default test suite uses mock backends and does not require a running OpenBGPD service or external network access. Pull request CI runs the standard checks below, builds and smoke-tests the container, validates the source-checkout Compose file with default and digest-pinned image values, and checks the release archive. Pushes to `main` run the standard Go and JavaScript checks; release packaging has already been validated on the pull request, and the release workflow requires successful CI for the exact main commit. The container smoke test uses the example configuration and does not contact a backend at startup.
+The default test suite uses mock backends and does not require a running OpenBGPD service or external network access. Gitea Actions is the sole CI platform. It runs the standard checks below, builds and smoke-tests the linux/amd64 Distroless image, and validates the release asset scripts. Release-tag builds keep standalone linux/amd64 and linux/arm64 archives, then verify the container executable matches the amd64 release archive byte-for-byte.
 
 ## Standard checks
 
@@ -20,15 +20,15 @@ Tests are organized by package and feature. HTTP tests use local mock backends; 
 
 ## Container runtime test
 
-`scripts/container-test.sh IMAGE` runs in CI on pull requests and `main`. It needs Docker, `openssl` and the `curlimages/curl` and `python` images (`PROBE_IMAGE`, `FIXTURE_IMAGE`). With `cap_drop: ALL`, `no-new-privileges` and a read-only root it uses isolated networks and local fixtures (a TLS bgplgd stand-in signed by a throwaway CA, and a Cymru-style DNS responder) and checks:
+`scripts/container-test.sh IMAGE` runs in Gitea CI. It needs Docker, `openssl` and the `curlimages/curl` and `python` images (`PROBE_IMAGE`, `FIXTURE_IMAGE`). With `cap_drop: ALL`, `no-new-privileges` and a read-only root it uses isolated networks and local fixtures (a TLS bgplgd stand-in signed by a throwaway CA, and a Cymru-style DNS responder) and checks:
 
 - UID/GID, `CapEff`, `CapBnd`, `NoNewPrivs` and the read-only root from `/proc`;
-- the native health check, `/healthz` and `/readyz` over IPv4 and IPv6 with the shipped default listener, loopback-only listeners, and an IPv4-only network;
+- the native health check, `healthcheck --ready`, `healthcheck --backends`, `/healthz` and `/readyz` over IPv4 and IPv6 with the shipped default listener, loopback-only listeners, and an IPv4-only network;
 - routes from IPv4 and IPv6 HTTPS backends through a private CA (`SSL_CERT_DIR`), and a reported failure without it;
 - ASN metadata over IPv4 and IPv6 DNS, and the persisted ASN cache on a fresh volume;
 - restart, `SIGTERM` exit 0, and cleanup.
 
-It contacts no public service and does not cover rootless Docker.
+It contacts no public service and does not cover rootless Docker. The runtime uses Debian 13 Distroless `static:nonroot`; it has no shell or external networking utilities. The application uses Go's static resolver, standard HTTP/TLS stack and native healthcheck executable. The cache directory is owned by UID 65532 in the image so fresh volumes can be initialized by Docker.
 
 ## Optional browser checks
 

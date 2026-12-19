@@ -1,6 +1,6 @@
 # Releasing and deploying Hextet LG
 
-Releases are produced by **GoReleaser Community Edition** (`.goreleaser.yaml`) and run by **GitHub Actions**. Binaries and checksums go to **GitHub Releases**; container images go to **GitHub Container Registry** as `ghcr.io/hextetsystems/hextet-lg`. Deployment is plain **Docker Compose**.
+Releases are produced by **GoReleaser Community Edition** (`.goreleaser.yaml`) and run only by **Gitea Actions**. Gitea hosts source, release archives and the primary container image. The workflow copies verified release assets to GitHub Releases and publishes the same amd64 image to GHCR. See [Gitea Actions operations](../.gitea/GITEA.md) for runner, credential, acceptance and production migration details.
 
 ## Versioning
 
@@ -12,7 +12,7 @@ Versions are [Semantic Versions](https://semver.org) and **Git tags are the only
 | Local image | `docker compose build`, `make docker` | `dev` with the commit passed by `make docker` | `hextet-lg:local` (mutable, never a release) |
 | Snapshot | `make snapshot` / `goreleaser release --snapshot --clean` | snapshot version derived from the current Git state | local only; no image is pushed |
 | Prerelease | tag `vX.Y.Z-rc.1` | `vX.Y.Z-rc.1` | matching version and `:sha-<commit>`; **never** `:latest`; GitHub Release marked *pre-release* |
-| Stable | tag `vX.Y.Z` | `vX.Y.Z` | matching version, `:sha-<commit>`, `:latest` |
+| Stable | tag `vX.Y.Z` | `vX.Y.Z` | matching version and `:sha-<commit>`; newest stable release also advances `X.Y`, `X` and `latest` |
 
 `hextet-lg version` prints:
 
@@ -20,14 +20,14 @@ Versions are [Semantic Versions](https://semver.org) and **Git tags are the only
 hextet-lg vX.Y.Z
 commit: abc1234
 built: 2026-11-10T00:00:00Z
-go: go1.27.3
+go: go1.27.5
 ```
 
 The same values appear in the `listening` log record, the `org.opencontainers.image.*` labels (`version`, `revision` = full commit, `created`) and the `hextet_lg_build_info{version,revision,go_version} 1` metric (one series). The `go:` line is the toolchain that built the binary.
 
 ## Building
 
-Requirements: Go 1.26 or newer (the version in `go.mod`). Docker with Buildx is needed for image builds; GoReleaser v2 (CI pins `v2.20.0`) for release builds and snapshots.
+Requirements: Go 1.27.5 (the version in `go.mod`). Docker with Buildx is needed for image builds; GoReleaser v2 (CI pins `v2.20.6`) for release builds and snapshots.
 
 ```sh
 go build ./cmd/hextet-lg && ./hextet-lg version   # development binary
@@ -44,23 +44,23 @@ hextet-lg_<version>_linux_arm64.tar.gz
 checksums.txt                        # SHA-256, verify with: cd dist && sha256sum -c checksums.txt
 ```
 
-Snapshot mode also asks Buildx to assemble the multi-architecture image locally; it does not push it. Each release executable embeds the example YAML, printable with `hextet-lg --print-config`; archives also include `README.md`, `INSTALL.md`, `examples/config.example.yaml`, the public operator guides, community examples and any `LICENSE*` file. Architecture, release-process, testing and Compose examples remain in the repository and are not packaged. Runtime configuration is never packaged: the archive file list is an explicit allow-list. The archive version omits the leading `v` (for example, `vX.Y.Z` becomes `hextet-lg_X.Y.Z_linux_amd64.tar.gz`). `dist/` is ignored by Git.
+Snapshots build standalone archives locally and publish nothing. Each release executable embeds the example YAML, printable with `hextet-lg --print-config`; archives also include `README.md`, `INSTALL.md`, `examples/config.example.yaml`, the public operator guides, community examples and any `LICENSE*` file. Architecture, release-process, testing and Compose examples remain in the repository and are not packaged. Runtime configuration is never packaged: the archive file list is an explicit allow-list. The archive version omits the leading `v` (for example, `vX.Y.Z` becomes `hextet-lg_X.Y.Z_linux_amd64.tar.gz`). `dist/` is ignored by Git.
 
 Binaries are static (`CGO_ENABLED=0`, `-trimpath`) for linux/amd64 and linux/arm64. Version, commit and build time are injected by GoReleaser with linker flags (`internal/version`).
 The build date is an input, so builds with different dates are not expected to be byte-identical. Compare checksums from the same published release rather than assuming independently timed builds match.
 
 ## Container image
 
-One `Dockerfile` defines the runtime image (`scratch` with the public CA bundle, UID/GID 65532, no capabilities needed, read-only root filesystem compatible, native `HEALTHCHECK`, port 8080, `--config /etc/hextet-lg/config.yaml`). It has two ways of obtaining the binary, selected by `BINARY_SOURCE`:
+One `Dockerfile` defines a Debian 13 Distroless `static:nonroot` runtime with the public CA bundle, UID/GID 65532, native `HEALTHCHECK`, port 8080 and `--config /etc/hextet-lg/config.yaml`. The builder and runtime images are digest-pinned. Runtime compatibility is covered by the container test in [Testing](TESTING.md): the app uses Go's static resolver and HTTP/TLS implementation and invokes no external commands. The image contains no shell or networking utilities.
 
-* `compiled` (default): built from source, cross-compiled on the build host (no QEMU), used by Compose, `make docker` and CI.
-* `prebuilt`: copies the binary GoReleaser already built, so the published image contains the **same executable** that is in the release archive. Only `.goreleaser.yaml` selects it.
+* `source-image`: built from checked-out source, used by Compose, `make docker` and CI.
+* `release-image`: copies the verified amd64 executable from the GoReleaser archive. CI verifies its SHA-256, so the release image contains the **same binary** as the release archive.
 
-GoReleaser's `dockers_v2` drives Buildx to build and push **one multi-architecture manifest list per tag**, so a version tag pulls the right architecture on amd64 and arm64 hosts. No separate manifest step exists; the workflow only provides Buildx, the registry login and, afterwards, records the digest.
+Only one linux/amd64 container is published; standalone archives remain available for linux/amd64 and linux/arm64. Buildx builds on the native runner without QEMU. The image is pushed to `git.hextet.net/hextetsystems/hextet-lg` and `ghcr.io/hextetsystems/hextet-lg` from the same local image ID.
 
 | Tag | Meaning | Mutable? |
 |---|---|---|
-| `ghcr.io/hextetsystems/hextet-lg:vX.Y.Z` | release | treat as stable, but a registry tag can be re-pushed |
+| `git.hextet.net/hextetsystems/hextet-lg:X.Y.Z` and `ghcr.io/hextetsystems/hextet-lg:X.Y.Z` | release | treat as stable, but a registry tag can be re-pushed |
 | `…:sha-<7 hex>` | the exact commit | built once per commit |
 | `…:latest` | newest **stable** release | moves; never use for production or rollback |
 | `…@sha256:<digest>` | one exact manifest | **immutable; use this in production** |
@@ -69,29 +69,28 @@ Labels: `org.opencontainers.image.{title,description,source,url,documentation,li
 
 ## CI/CD
 
-**`.github/workflows/ci.yaml`** runs on pull requests and pushes to `main`. It needs no secrets and no access to OpenBGPD, Prometheus, Cloudflare or any private network. Jobs:
+**`.gitea/workflows/ci.yml`** is the sole CI workflow and runs on pull requests and pushes to `main`. It does not contact a live OpenBGPD service or private network. It runs formatting, module verification, build, vet, Go and race tests, JavaScript tests, govulncheck, release script regression checks, GoReleaser configuration validation, then builds and smoke-tests one linux/amd64 container. jq, OpenSSL, Node.js and Docker CLI/Buildx are installed and preflighted before their first use.
 
-* *Go checks*: run on pull requests and pushes to `main`. They include formatting, `go mod verify`, `go vet`, `go build`, `go test ./...`, `go test -race ./...`, and the JavaScript tests, using the Go version declared in `go.mod` (latest patch). The tests use `httptest` backends; the five-minute container load exercise is **not** part of CI.
-* *Docker image and Compose*: pull requests only. The Docker job builds linux/amd64 and linux/arm64 and runs `docker compose config -q` for the default and a digest-pinned image. The *Container runtime test* job (also on `main` pushes, so the release gate includes it) runs `scripts/container-test.sh` against the amd64 image; see [Testing](TESTING.md).
-* *GoReleaser*: runs on pull requests and pushes to `main`. It runs `goreleaser check`, then `release --snapshot --clean`, verifies checksums and archive contents, and checks `hextet-lg version` from an archived binary. This validates packaging on the exact main commit before a release tag is cut.
+The Gitea runner must use the `debian-13` label and have Docker access. Each job explicitly installs and verifies command-line utilities it relies on; the runner image is not assumed to contain jq.
 
-**`.github/workflows/release.yaml`** runs only for pushed tags matching `v*`:
+**`.gitea/workflows/release.yml`** runs only for pushed tags matching `v*`:
 
-1. `validate-tag`: the tag must be `vMAJOR.MINOR.PATCH[-prerelease]`, its commit must be reachable from `main`, and a successful completed `main` CI run must exist for that exact commit. The job uses read-only `actions` permission to check the run. If a tag is pushed before CI finishes, this job fails with instructions to wait for CI and rerun the release workflow.
-2. `release` (needs validation): checkout at the tag, Go, Buildx, `docker/login-action` to `ghcr.io` with the built-in `GITHUB_TOKEN`, `goreleaser release --clean` (including generated release notes), then the digest of the pushed manifest list is read back with `docker buildx imagetools inspect`, written to the job summary and attached to the GitHub Release as `image-digests.txt`.
+1. `release`: validates tag format and ancestry, runs CI-grade checks (including explicit jq preflight in this release-only job), then builds and publishes the two standalone archives and checksums to Gitea.
+2. `github-release`: downloads Gitea assets, checks their checksums and copies those exact files to a GitHub draft release before verifying and publishing it.
+3. `image`: downloads and verifies the Gitea amd64 archive, builds one Distroless image from the executable, checks image architecture and executable SHA-256, runs the hardened container test, then pushes that image to both registries. The registry login secrets must have package write access.
 
-Permissions are `contents: read` for the workflow; the validation job also gets `actions: read`, and only the `release` job gets `contents: write` and `packages: write`. No personal access tokens are used. Pull requests cannot reach the release workflow, and a failing or unfinished main CI run cannot produce a release. Third-party actions are pinned to commit SHAs (version in the trailing comment); update them deliberately (Dependabot is configured for this).
+Actions are pinned to commit SHAs. Gitea is authoritative; GitHub Actions and Dependabot have been removed. Review organization secret visibility and the write scopes listed in [Gitea Actions operations](../.gitea/GITEA.md) before the first release.
 
 ### Cutting a release (maintainer)
 
 ```sh
 git switch main && git pull --ff-only
-gh run list --workflow ci.yaml --commit "$(git rev-parse HEAD)" --event push  # wait for a successful main CI run on this commit
+# Wait for successful Gitea CI on this exact main commit.
 git tag -s vX.Y.Z -m "Hextet LG vX.Y.Z"     # annotated and signed
-git push origin vX.Y.Z                       # starts the release workflow
+git push gitea vX.Y.Z                         # starts the Gitea release workflow
 ```
 
-Use `-rc.N` for candidates; GoReleaser generates their release notes from commits since the preceding tag, just like stable releases. To retract a bad release: delete the GitHub Release and the tag, publish a new patch version. Do not re-push an existing version tag; consumers pinned by digest are unaffected, those on the tag are not.
+Use `-rc.N` for candidates. Verify the Gitea and GitHub release assets and both registry images, then run the candidate against staging before cutting a stable tag from the accepted commit. Do not move or re-push a tag. Follow the acceptance and rollback steps in [Gitea Actions operations](../.gitea/GITEA.md).
 
 ## Deployment
 
@@ -117,7 +116,7 @@ The process logs JSON to stderr and shuts down gracefully on SIGTERM/SIGINT (`se
 HEXTET_LG_IMAGE=ghcr.io/hextetsystems/hextet-lg@sha256:<digest> docker compose up -d --no-build --pull never
 ```
 
-Find the digest in the release's `image-digests.txt`, the workflow summary, or with `docker buildx imagetools inspect ghcr.io/hextetsystems/hextet-lg:<version-tag>`.
+Find the digest with `docker buildx imagetools inspect` against either registry and the candidate version tag. Pin production deployments by digest.
 
 ### Upgrade and rollback
 

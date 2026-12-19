@@ -1,0 +1,39 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard"],
+  "timezone": "UTC",
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "automerge": false,
+  "platformAutomerge": false,
+  "rebaseWhen": "conflicted",
+  "ignoreUnstable": true,
+  "pinDigests": true,
+  "enabledManagers": ["gomod", "dockerfile", "github-actions", "custom.regex"],
+  "major": {"dependencyDashboardApproval": true},
+  "customManagers": [
+    {
+      "description": "Update pinned Go security tool versions and workflow tools.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Makefile$/", "/^\\.gitea/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>github-releases|go) depName=(?<depName>\\S+)\\n[^\\n]*?[:=] ?\\\"?(?<currentValue>[^\\\"\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\\\"?\\s*\\n"]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Keep Go module and Docker builder upgrades aligned.",
+      "matchDatasources": ["golang-version", "docker"],
+      "matchDepNames": ["go", "golang"],
+      "groupName": "go toolchain",
+      "groupSlug": "go-toolchain"
+    },
+    {
+      "description": "Pin workflow actions by commit and update them together.",
+      "matchManagers": ["github-actions"],
+      "pinDigests": true,
+      "groupName": "workflow actions",
+      "groupSlug": "workflow-actions"
+    }
+  ],
+  "vulnerabilityAlerts": {"enabled": true}
+}

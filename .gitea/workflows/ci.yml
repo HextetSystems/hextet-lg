@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: debian-13
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: https://github.com/actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Install container and release tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates docker-buildx docker-cli jq nodejs openssl
+
+      - name: Verify required CLI utilities
+        run: |
+          set -euo pipefail
+          for tool in awk bash cp curl cut diff docker git go gofmt grep head jq make mkdir mktemp node openssl rm sed seq sha256sum sleep sort tar tr; do command -v "$tool" >/dev/null || { echo "Missing required utility: $tool" >&2; exit 1; }; done
+          docker buildx version
+          docker info >/dev/null
+
+      - name: Verify formatting and dependencies
+        run: make verify
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet and test
+        run: |
+          make vet
+          make test
+
+      - name: Race tests
+        run: make race
+
+      - name: JavaScript tests
+        run: node --test internal/web/testdata/*.test.js
+
+      - name: Check known vulnerabilities
+        run: make govulncheck
+
+      - name: Check release publication scripts
+        run: make release-binary-check github-release-check
+
+      - name: Check GoReleaser configuration
+        uses: https://github.com/goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          # renovate: datasource=github-releases depName=goreleaser/goreleaser
+          version: v2.20.6
+          args: check
+
+      - name: Build amd64 container
+        run: DOCKER_BUILDKIT=1 docker buildx build --load --platform linux/amd64 --target source-image -t hextet-lg:ci .
+
+      - name: Smoke test hardened container
+        run: scripts/container-test.sh hextet-lg:ci

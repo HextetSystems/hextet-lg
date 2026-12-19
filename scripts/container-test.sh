@@ -125,13 +125,14 @@ expect_body() { # host-literal path expected
 docker create --name "$RUN_ID-seed" "$IMAGE" >/dev/null
 docker cp "$RUN_ID-seed:/etc/ssl/certs/ca-certificates.crt" - | tar -tf - >/dev/null || fail "public CA bundle missing from image"
 docker rm "$RUN_ID-seed" >/dev/null
-ok "image default user is 65532:65532 and ships the public CA bundle (scratch)"
+ok "image default user is 65532:65532 and ships the public CA bundle (Distroless)"
 docker run --rm "${HARDEN[@]}" "$IMAGE" version >/dev/null || fail "version failed under hardened settings"
 
 start_app "$FX4"
 wait_healthy
 ok "image health check (native healthcheck subcommand) reports healthy"
 docker exec "$APP" /hextet-lg healthcheck --ready || fail "healthcheck --ready failed"
+docker exec "$APP" /hextet-lg healthcheck --backends >/dev/null || fail "healthcheck --backends failed"
 if docker run --rm "${HARDEN[@]}" -v "$CFGVOL:/etc/hextet-lg:ro" "$IMAGE" healthcheck >/dev/null 2>&1; then fail "healthcheck passed with nothing listening"; fi
 ok "healthcheck --ready passes; healthcheck fails when nothing is listening"
 

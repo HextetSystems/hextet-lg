@@ -1,0 +1,202 @@
+# Gitea is authoritative for releases. A v* tag builds binaries once, publishes
+# the Gitea release, copies its verified assets to GitHub and publishes one
+# amd64 image assembled from the exact release binary to both registries.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GITHUB_MIRROR_REPO: HextetSystems/hextet-lg
+  GHCR_IMAGE: ghcr.io/hextetsystems/hextet-lg
+
+jobs:
+  release:
+    runs-on: debian-13
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'
+          [[ "$RELEASE_TAG" =~ $pattern ]] || { echo "Invalid release tag"; exit 1; }
+          commit="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: https://github.com/actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Install and verify release script utilities
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl jq nodejs
+          set -euo pipefail
+          for tool in awk bash cp curl cut diff git go gofmt grep jq make mkdir mktemp mv node rm sha256sum sed sort tar tr; do command -v "$tool" >/dev/null || { echo "Missing required utility: $tool" >&2; exit 1; }; done
+
+      - name: Validate release
+        run: |
+          make verify vet test race govulncheck release-binary-check github-release-check
+          node --test internal/web/testdata/*.test.js
+
+      - name: Publish release assets to Gitea
+        uses: https://github.com/goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          # renovate: datasource=github-releases depName=goreleaser/goreleaser
+          version: v2.20.6
+          args: release --clean
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GITEA_API_URL: ${{ gitea.api_url }}
+          GITEA_SERVER_URL: ${{ gitea.server_url }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+
+  github-release:
+    needs: release
+    runs-on: debian-13
+    timeout-minutes: 15
+    steps:
+      - name: Install publication tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gh jq
+
+      - name: Verify publication utilities
+        run: |
+          set -euo pipefail
+          for tool in awk bash curl diff gh grep jq mkdir mktemp rm sha256sum sort; do command -v "$tool" >/dev/null || { echo "Missing required utility: $tool" >&2; exit 1; }; done
+
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Publish verified Gitea assets to GitHub
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+          GITEA_API: ${{ gitea.api_url }}
+          GITEA_REPO: ${{ gitea.repository }}
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+        shell: bash
+        run: |
+          : "${GH_TOKEN:?Actions secret GH_RELEASE_TOKEN is not set}"
+          scripts/publish-github-release.sh
+
+  image:
+    needs: release
+    runs-on: debian-13
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install container tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl docker-buildx docker-cli jq openssl
+
+      - name: Verify image job utilities
+        run: |
+          set -euo pipefail
+          for tool in awk bash cat cp curl cut docker git grep head jq mkdir mktemp mv openssl rm sed seq sha256sum sleep sort tail tar; do command -v "$tool" >/dev/null || { echo "Missing required utility: $tool" >&2; exit 1; }; done
+          docker buildx version
+          docker info >/dev/null
+
+      - name: Verify registry credentials are available
+        env:
+          GITEA_REGISTRY_USER: ${{ secrets.REGISTRY_USERNAME }}
+          GITEA_REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_USER: ${{ secrets.GHCR_USERNAME }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          : "${GITEA_REGISTRY_USER:?Actions secret REGISTRY_USERNAME is not set}"
+          : "${GITEA_REGISTRY_TOKEN:?Actions secret REGISTRY_TOKEN is not set}"
+          : "${GHCR_USER:?Actions secret GHCR_USERNAME is not set}"
+          : "${GHCR_TOKEN:?Actions secret GHCR_TOKEN is not set}"
+
+      - name: Download and verify GoReleaser amd64 binary
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+          GITEA_API: ${{ gitea.api_url }}
+          GITEA_REPO: ${{ gitea.repository }}
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: scripts/fetch-release-binary.sh
+
+      - name: Build and verify release image
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+          SOURCE_URL: ${{ gitea.server_url }}/${{ gitea.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DOCKER_BUILDKIT=1 docker buildx build --load --platform linux/amd64 --target release-image \
+            --build-arg "VERSION=$TAG" --build-arg "REVISION=$COMMIT" \
+            --build-arg "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.source=$SOURCE_URL" \
+            --tag hextet-lg:release .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' hextet-lg:release)" = linux/amd64
+          scripts/verify-container-binary.sh hextet-lg:release container-binary/hextet-lg
+          scripts/container-test.sh hextet-lg:release
+
+      - name: Publish to Gitea registry and GHCR
+        env:
+          TAG: ${{ github.ref_name }}
+          SERVER_URL: ${{ gitea.server_url }}
+          REPOSITORY: ${{ gitea.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GITEA_REGISTRY_USER:?Actions secret REGISTRY_USERNAME is not set}"
+          : "${GITEA_REGISTRY_TOKEN:?Actions secret REGISTRY_TOKEN is not set}"
+          : "${GHCR_USER:?Actions secret GHCR_USERNAME is not set}"
+          : "${GHCR_TOKEN:?Actions secret GHCR_TOKEN is not set}"
+          gitea_host="${SERVER_URL#*://}"; gitea_host="${gitea_host%%/*}"
+          gitea_image="$gitea_host/${REPOSITORY,,}"
+          version="${TAG#v}"; tags=("$version" "sha-${COMMIT:0:7}")
+          if [[ "$version" != *-* ]]; then
+            major="${version%%.*}"; rest="${version#*.}"; minor="${rest%%.*}"
+            stable="$(git tag --list 'v*' | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')"
+            highest() { printf '%s\n' "$stable" | grep -E "$1" | sort -V | tail -n1; }
+            [ "$(highest "^v$major\\.$minor\\.")" = "$TAG" ] && tags+=("$major.$minor")
+            [ "$(highest "^v$major\\.")" = "$TAG" ] && tags+=("$major")
+            [ "$(highest '.')" = "$TAG" ] && tags+=(latest)
+          fi
+          printf '%s' "$GITEA_REGISTRY_TOKEN" | docker login "$gitea_host" --username "$GITEA_REGISTRY_USER" --password-stdin
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+          for image in "$gitea_image" "$GHCR_IMAGE"; do
+            for tag in "${tags[@]}"; do docker tag hextet-lg:release "$image:$tag"; docker push "$image:$tag"; done
+          done
