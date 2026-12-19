@@ -395,8 +395,9 @@ func TestCommunityLookupHandlesLargeResults(t *testing.T) {
 	if got := strings.Count(rr.Body.String(), `class="known"`); got != 4*n {
 		t.Fatalf("%d tooltips, want %d", got, 4*n)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("rendering %d enriched routes took %s", n, d)
+	limit := 5 * time.Second * communityLookupTimingMultiplier
+	if d := time.Since(start); d > limit {
+		t.Fatalf("rendering %d enriched routes took %s (limit %s)", n, d, limit)
 	}
 }
 
