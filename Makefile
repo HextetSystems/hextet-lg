@@ -2,7 +2,7 @@ GO ?= go
 BINARY ?= hextet-lg
 BUILD_DIR ?= build
 # renovate: datasource=go depName=golang.org/x/vuln
-GOVULNCHECK_VERSION ?= v1.10.0
+GOVULNCHECK_VERSION ?= v1.11.0
 
 .PHONY: all build run test coverage vet fmt fmt-check tidy verify race govulncheck release-binary-check github-release-check clean help docker release-check snapshot
 
