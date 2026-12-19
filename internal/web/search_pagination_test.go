@@ -137,28 +137,42 @@ func TestPaginationUsesCacheAcrossPages(t *testing.T) {
 	}
 }
 
+// closedPartialBackend returns complete routes followed by a truncated route.
+// The response becomes partial on EOF without depending on a query timeout.
+func closedPartialBackend(doc, incompleteRoute string) http.HandlerFunc {
+	doc = strings.TrimSuffix(strings.TrimSpace(doc), "]\n}") + "," + incompleteRoute
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, doc)
+		flushW(w)
+	}
+}
+
 // partialBackend sends n complete routes then stalls until the client gives up.
 func partialBackend(n int) http.HandlerFunc {
-	doc := strings.TrimSuffix(strings.TrimSpace(ribJSON(n, false)), "]\n}")
-	doc = strings.TrimSuffix(strings.TrimSpace(doc), "") + `,{"prefix":"10.99.9`
+	closed := closedPartialBackend(ribJSON(n, false), `{"prefix":"10.99.9`)
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, strings.Replace(doc, "\n]\n}", "", 1))
-		flushW(w)
+		closed(w, r)
 		<-r.Context().Done()
 	}
 }
 
 func TestPartialResultsAreShownAndFlagged(t *testing.T) {
 	lg := defaults()
-	lg.QueryTimeout = 200 * time.Millisecond
-	h := newTestHandler(t, lg, backendSpec{"a", "Alpha", partialBackend(250)})
+	// Cache this non-transient partial so page navigation sees the same dataset.
+	lg.CacheTTL = time.Minute
+	var hits atomic.Int32
+	partial := closedPartialBackend(ribJSON(250, false), `{"prefix":"10.99.9`)
+	h := newTestHandler(t, lg, backendSpec{"a", "Alpha", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		partial(w, r)
+	}})
 
 	rr := get(h, "/?type=asn&q=64500&backend=a&view=table")
 	body := rr.Body.String()
 	if rr.Code != 200 || rowCount(body) != 100 {
 		t.Fatalf("code=%d rows=%d", rr.Code, rowCount(body))
 	}
-	for _, want := range []string{"PARTIAL", "Partial results", "Backend timeout", "Additional matching routes may exist", "Incomplete results", "(incomplete)", "250 routes decoded"} {
+	for _, want := range []string{"PARTIAL", "Partial results", "Connection closed before the response was complete", "Additional matching routes may exist", "Incomplete results", "(incomplete)", "250 routes decoded"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}
@@ -170,8 +184,13 @@ func TestPartialResultsAreShownAndFlagged(t *testing.T) {
 		t.Fatal(rr.Header())
 	}
 	// Pagination of a partial result keeps the warning on every page.
-	if p3 := get(h, "/?type=asn&q=64500&backend=a&view=table&page=3").Body.String(); rowCount(p3) != 50 || !strings.Contains(p3, "Partial results") {
-		t.Fatal("page 3 of partial result")
+	p3 := get(h, "/?type=asn&q=64500&backend=a&view=table&page=3")
+	p3Body := p3.Body.String()
+	if p3.Code != http.StatusOK || rowCount(p3Body) != 50 || !strings.Contains(p3Body, "Partial results") || !strings.Contains(p3Body, "Page 3 of 3") {
+		t.Fatalf("page 3: status=%d rows=%d partial=%t pager=%t", p3.Code, rowCount(p3Body), strings.Contains(p3Body, "Partial results"), strings.Contains(p3Body, "Page 3 of 3"))
+	}
+	if hits.Load() != 1 || !strings.Contains(p3Body, "cached") {
+		t.Fatalf("page 3 did not reuse the same partial result: backend hits=%d", hits.Load())
 	}
 }
 
@@ -229,13 +248,17 @@ func TestPlainTextOutputAllRoutesDetailAndFamilies(t *testing.T) {
 
 func TestMultiBackendIndependentCompletion(t *testing.T) {
 	lg := defaults()
-	lg.QueryTimeout = 250 * time.Millisecond
+	var hits atomic.Int32
+	partial := closedPartialBackend(ribJSON(42, false), `{"prefix":"10.99.9`)
 	dead := httptest.NewServer(http.NotFoundHandler())
 	deadURL := dead.URL
 	dead.Close()
 	cfg, closeAll := testConfig(lg,
 		backendSpec{"a", "Alpha", serveDoc(ribJSON(15, false))},
-		backendSpec{"b", "Beta", partialBackend(42)})
+		backendSpec{"b", "Beta", func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			partial(w, r)
+		}})
 	defer closeAll()
 	cfg.Backends = append(cfg.Backends, config.Backend{ID: "c", Name: "Gamma", URL: deadURL, Enabled: true})
 	hd, err := NewHandler(cfg)
@@ -255,13 +278,16 @@ func TestMultiBackendIndependentCompletion(t *testing.T) {
 		t.Fatalf("usable results from complete and partial backends must be kept: %d rows", rowCount(body))
 	}
 	hdr := rr.Header().Get("X-Hextet-LG-Backends")
-	for _, want := range []string{"a=complete;routes=15", "b=partial;reason=timeout;routes=42", "c=failed;reason=backend_error;routes=0"} {
+	for _, want := range []string{"a=complete;routes=15", "b=partial;reason=connection_closed;routes=42", "c=failed;reason=backend_error;routes=0"} {
 		if !strings.Contains(hdr, want) {
 			t.Errorf("header %q missing %q", hdr, want)
 		}
 	}
 	if rr.Header().Get("X-Hextet-LG-Completeness") != "partial" {
 		t.Fatal("overall must be partial, not merged into complete")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("partial backend hit %d times, want one deterministic response", hits.Load())
 	}
 	if strings.Contains(body, deadURL) || strings.Contains(hdr, "127.0.0.1") {
 		t.Fatal("backend address leaked")
@@ -468,9 +494,8 @@ func TestAdvancedFormShowsOnlyCompatibleControls(t *testing.T) {
 }
 
 func TestCompoundLargeAndPartialResponses(t *testing.T) {
-	lg := defaults()
-	lg.QueryTimeout = 250 * time.Millisecond
-	h := newTestHandler(t, lg, backendSpec{"a", "Alpha", partialBackend(300)})
+	partial := closedPartialBackend(ribJSON(300, false), `{"prefix":"10.99.9`)
+	h := newTestHandler(t, defaults(), backendSpec{"a", "Alpha", partial})
 	rr := get(h, "/?as=64500&large-community=395089%3A0%3A8&af=ipv4&best=1&backend=a&view=table&page=2")
 	body := rr.Body.String()
 	if rowCount(body) != 100 || !strings.Contains(body, "Partial results") || !strings.Contains(body, "<b>af</b>=ipv4") {

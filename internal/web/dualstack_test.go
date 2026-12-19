@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,13 +192,13 @@ func TestIPv6QueryValidationMessages(t *testing.T) {
 
 func TestMixedFamilyPaginationAndPartialResults(t *testing.T) {
 	lg := defaults()
-	lg.QueryTimeout = 300 * time.Millisecond
-	doc := strings.TrimSuffix(strings.TrimSpace(mixedDoc(300)), "]\n}")
-	doc = strings.TrimSuffix(doc, "\n") + `,{"prefix":"2001:db8:dead::/4`
+	// Page requests reuse the same deterministic partial result from the cache.
+	lg.CacheTTL = time.Minute
+	var hits atomic.Int32
+	partial := closedPartialBackend(mixedDoc(300), `{"prefix":"2001:db8:dead::/4`)
 	h := newTestHandler(t, lg, backendSpec{"a", "Alpha", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, strings.Replace(doc, "\n]\n}", "", 1))
-		flushW(w)
-		<-r.Context().Done()
+		hits.Add(1)
+		partial(w, r)
 	}})
 	base := "/?large-community=395089%3A0%3A8&backend=a&view=table"
 	p1 := get(h, base).Body.String()
@@ -217,6 +218,9 @@ func TestMixedFamilyPaginationAndPartialResults(t *testing.T) {
 	plain := get(h, strings.Replace(base, "view=table", "view=text", 1)+"&output=plain")
 	if plain.Header().Get("X-Hextet-LG-Completeness") != "partial" || strings.Count(plain.Body.String(), "2001:db8:") < 150 {
 		t.Fatalf("plain partial: %s", plain.Header().Get("X-Hextet-LG-Backends"))
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("pagination refetched the partial backend %d times, want one cached result", hits.Load())
 	}
 }
 
