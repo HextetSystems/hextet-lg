@@ -33,6 +33,13 @@
       "pinDigests": true,
       "groupName": "workflow actions",
       "groupSlug": "workflow-actions"
+    },
+    {
+      "description": "Action version inputs are plain versions and cannot carry a digest.",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["github-releases"],
+      "matchDepTypes": ["uses-with"],
+      "pinDigests": false
     }
   ],
   "vulnerabilityAlerts": {"enabled": true}
