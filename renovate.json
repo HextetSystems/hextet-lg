@@ -1,16 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", ":dependencyDashboard"],
-  "timezone": "UTC",
-  "minimumReleaseAge": "3 days",
-  "minimumReleaseAgeBehaviour": "timestamp-optional",
-  "automerge": false,
-  "platformAutomerge": false,
-  "rebaseWhen": "conflicted",
-  "ignoreUnstable": true,
-  "pinDigests": true,
+  "extends": ["local>HextetSystems/renovate-config#v1.0.2"],
   "enabledManagers": ["gomod", "dockerfile", "github-actions", "custom.regex"],
-  "major": {"dependencyDashboardApproval": true},
   "customManagers": [
     {
       "description": "Update pinned Go security tool versions and workflow tools.",
@@ -28,19 +19,10 @@
       "groupSlug": "go-toolchain"
     },
     {
-      "description": "Pin workflow actions by commit and update them together.",
+      "description": "Update workflow actions together. The shared preset keeps them pinned by commit.",
       "matchManagers": ["github-actions"],
-      "pinDigests": true,
       "groupName": "workflow actions",
       "groupSlug": "workflow-actions"
-    },
-    {
-      "description": "Action version inputs are plain versions and cannot carry a digest.",
-      "matchManagers": ["github-actions"],
-      "matchDatasources": ["github-releases"],
-      "matchDepTypes": ["uses-with"],
-      "pinDigests": false
     }
-  ],
-  "vulnerabilityAlerts": {"enabled": true}
+  ]
 }
